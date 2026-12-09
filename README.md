@@ -102,11 +102,6 @@ node scripts\create-vapi-assistant.mjs
 ```
 This creates the 4 booking tools plus an end-call tool and the **SmileCare Receptionist** assistant in Vapi, all pointing to `PUBLIC_URL/webhook/vapi`, and writes the ids into `web/config.js`. Run it again whenever you change `vapi/*.json`.
 
-### 5. Try it
-* Patient site: http://localhost:8080
-* Live CRM board: http://localhost:8080/crm.html
-* n8n executions: http://localhost:5678 (open a workflow, then the *Executions* tab)
-
 ### Optional: Google Sheet mirror
 1. Create a Google Sheet with a tab named **`CRM`** and this header row:
    `phone | name | email | service | stage | source | next_appointment | last_channel | last_activity | updated_at`
