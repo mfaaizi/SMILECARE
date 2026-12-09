@@ -1,0 +1,61 @@
+[
+  {
+    "type": "function",
+    "function": {
+      "name": "check_availability",
+      "description": "List the free appointment times on a given date. Call this before offering times to the caller.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "date": { "type": "string", "description": "Date in YYYY-MM-DD format" }
+        },
+        "required": ["date"]
+      }
+    },
+    "messages": [{ "type": "request-start", "content": "One moment, let me check the diary." }]
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "book_appointment",
+      "description": "Book an appointment for the caller once they have chosen a date, time and service.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "date": { "type": "string", "description": "Date in YYYY-MM-DD format" },
+          "time": { "type": "string", "description": "Start time in 24-hour HH:MM format, e.g. 15:00" },
+          "service": { "type": "string", "description": "Teeth cleaning, Check-up, Whitening, Fillings, Braces consult or Emergency" }
+        },
+        "required": ["date", "time", "service"]
+      }
+    },
+    "messages": [{ "type": "request-start", "content": "Great, booking that for you now." }]
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "reschedule_appointment",
+      "description": "Move the caller's existing upcoming appointment to a new date and time.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "date": { "type": "string", "description": "New date in YYYY-MM-DD format" },
+          "time": { "type": "string", "description": "New start time in 24-hour HH:MM format" }
+        },
+        "required": ["date", "time"]
+      }
+    },
+    "messages": [{ "type": "request-start", "content": "Sure, let me move that for you." }]
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "cancel_appointment",
+      "description": "Cancel the caller's upcoming appointment. Only use after the caller clearly confirms.",
+      "parameters": { "type": "object", "properties": {} }
+    }
+  },
+  {
+    "type": "endCall"
+  }
+]

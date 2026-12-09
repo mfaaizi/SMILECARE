@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SmileCare CRM: live pipeline</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="config.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="logo"><div class="logo-mark">✦</div><span>SmileCare CRM</span></div>
+    <nav><a href="index.html" target="_blank">Patient site</a><span id="updated" style="color:var(--muted)"></span></nav>
+  </header>
+
+  <div class="board">
+    <h1>Live pipeline</h1>
+    <div style="color:var(--muted)">Updates every 3 seconds from Postgres, through n8n. Every channel writes here: website form, voice agent, WhatsApp bot.</div>
+
+    <div class="kpis" id="kpis"></div>
+
+    <div class="cols">
+      <table>
+        <thead><tr><th>Contact</th><th>Stage</th><th>Next appointment</th><th>Last activity</th></tr></thead>
+        <tbody id="rows"><tr><td colspan="4" style="color:var(--muted)">Loading… (is the n8n "06 CRM Board API" workflow active?)</td></tr></tbody>
+      </table>
+      <div class="feed">
+        <b>Shared memory timeline</b>
+        <div id="feed"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const cfg = window.SMILECARE_CONFIG || {};
+    const STAGES = ["New Lead", "Contacted", "Booked", "Rescheduled", "Cancelled"];
+    let previous = {};
+    const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+    const slug = (s) => "s-" + String(s || "").toLowerCase().replace(/\s+/g, "-");
+
+    async function load() {
+      try {
+        const res = await fetch(`${cfg.apiBase}/crm-list`, { cache: "no-store" });
+        const data = await res.json();
+        render(data.contacts || [], data.activity || []);
+        document.getElementById("updated").textContent = "Updated " + new Date().toLocaleTimeString();
+      } catch (e) {
+        document.getElementById("updated").textContent = "Offline: " + e.message;
+      }
+    }
+
+    function render(contacts, activity) {
+      document.getElementById("kpis").innerHTML = STAGES.map((s) =>
+        `<div class="kpi"><b>${contacts.filter((c) => c.stage === s).length}</b><span>${s}</span></div>`).join("");
+
+      document.getElementById("rows").innerHTML = contacts.length ? contacts.map((c) => {
+        const sig = c.stage + c.next_appointment + c.updated_at;
+        const changed = previous[c.phone] && previous[c.phone] !== sig;
+        previous[c.phone] = sig;
+        return `<tr class="${changed ? "flash" : ""}">
+          <td><b>${esc(c.name || "Unknown")}</b><br><small>+${esc(c.phone)}${c.service ? " · " + esc(c.service) : ""}</small></td>
+          <td><span class="pill ${slug(c.stage)}">${esc(c.stage)}</span></td>
+          <td>${esc(c.next_appointment || "None")}</td>
+          <td><span class="chan">${esc(c.last_channel)}</span><br><small>${esc(c.last_activity)}</small></td>
+        </tr>`;
+      }).join("") : `<tr><td colspan="4" style="color:var(--muted)">No contacts yet. Submit the form on the patient site.</td></tr>`;
+
+      document.getElementById("feed").innerHTML = activity.map((a) =>
+        `<div class="item"><span class="chan">${esc(a.channel)}</span> · <b>${esc(a.name || "+" + a.phone)}</b><br>${esc(a.summary)}<br><small>${esc(a.at)}</small></div>`).join("")
+        || `<div class="item"><small>Nothing yet.</small></div>`;
+    }
+
+    load();
+    setInterval(load, 3000);
+  </script>
+</body>
+</html>

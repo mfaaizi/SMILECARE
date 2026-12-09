@@ -1,0 +1,277 @@
+{
+  "id": "SmileCareWf01Lead",
+  "name": "01 Lead Intake (website form)",
+  "nodes": [
+    {
+      "id": "11c1497b-192f-454c-a9e8-2e88b33601ac",
+      "name": "Note 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -220
+      ],
+      "parameters": {
+        "content": "## 01 · Lead intake\nWebsite form → validate → **upsert contact in Postgres CRM** (logs a `form` interaction in the shared memory) → reply to the page → **WhatsApp welcome via WAHA** → mirror to Google Sheet.",
+        "width": 1140,
+        "height": 160,
+        "color": 5
+      }
+    },
+    {
+      "id": "b2ba091f-e7a9-4c97-9924-1df228b00bde",
+      "name": "Website form",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lead",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "f1e18a23-4f4c-45b2-a3e8-436e29b00f14"
+    },
+    {
+      "id": "8c7929ab-b05c-4d41-ba47-71715813a56f",
+      "name": "Validate form",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const b = $json.body || {};\nconst name = String(b.name || '').trim().slice(0, 80);\nconst phone = String(b.phone || '').replace(/\\D/g, '').replace(/^00/, '');\nif (!name || phone.length < 8) {\n  return [{ json: { ok: false, error: 'Please enter your name and your WhatsApp number with country code.' } }];\n}\nreturn [{ json: {\n  ok: true,\n  name,\n  phone,\n  email: String(b.email || '').trim().slice(0, 120),\n  service: String(b.service || 'Check-up').trim().slice(0, 60),\n} }];"
+      }
+    },
+    {
+      "id": "f57f871c-2530-4012-9881-45ac2fedffb1",
+      "name": "Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "1cd76361-b017-4e36-b3ac-1fd126c99875",
+              "leftValue": "={{ String($json.ok) }}",
+              "rightValue": "true",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "de679bfe-bbe3-4b0a-8752-775c02f25df0",
+      "name": "Save lead to CRM",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        660,
+        -80
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM upsert_lead($1, $2, $3, $4);",
+        "options": {
+          "queryReplacement": "={{ [ $json.phone, $json.name, $json.email, $json.service ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "smilecarePostgres",
+          "name": "SmileCare Postgres"
+        }
+      }
+    },
+    {
+      "id": "e1a226cf-d2df-4387-afc4-497aaef4c7fd",
+      "name": "Respond: saved",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        -80
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, phone: $json.phone, name: $json.name, isNew: $json.is_new }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "85c27a86-37ae-4c22-bcf6-20fc7976e91f",
+      "name": "Respond: invalid",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        120
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, error: $json.error }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      }
+    },
+    {
+      "id": "2bebf345-2681-4032-96d6-1ade4380d8de",
+      "name": "WhatsApp welcome (WAHA)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        -80
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.WAHA_URL }}/api/sendText",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Api-Key",
+              "value": "={{ $env.WAHA_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ session: $env.WAHA_SESSION, chatId: $('Save lead to CRM').item.json.chat_id, text: 'Hi ' + String($('Save lead to CRM').item.json.name || 'there').split(' ')[0] + ' 👋 Thanks for contacting *' + $env.CLINIC_NAME + '*!\\n\\n' + ($('Save lead to CRM').item.json.is_new ? '' : 'Welcome back! ') + 'I\\'m Aria, the clinic\\'s AI receptionist. You can:\\n📞 Talk to me by voice on our website: ' + $env.SITE_URL + '\\n💬 Or just reply here to book, reschedule or ask anything.\\n\\nWhat can I help you with today?' }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "c72ec1c4-1dff-4a13-a652-bbbc82876fc7",
+      "name": "Mirror to Google Sheet",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        -80
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:5678/webhook/crm-sync",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ phone: $('Save lead to CRM').item.json.phone }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Website form": {
+      "main": [
+        [
+          {
+            "node": "Validate form",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate form": {
+      "main": [
+        [
+          {
+            "node": "Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid?": {
+      "main": [
+        [
+          {
+            "node": "Save lead to CRM",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond: invalid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save lead to CRM": {
+      "main": [
+        [
+          {
+            "node": "Respond: saved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond: saved": {
+      "main": [
+        [
+          {
+            "node": "WhatsApp welcome (WAHA)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "WhatsApp welcome (WAHA)": {
+      "main": [
+        [
+          {
+            "node": "Mirror to Google Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "saveDataSuccessExecution": "all"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

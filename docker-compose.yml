@@ -1,0 +1,90 @@
+﻿# SmileCare AI Receptionist: local stack
+#   postgres : CRM data + shared memory + booking logic (SQL functions)
+#   waha     : open-source WhatsApp HTTP API (scan QR once)
+#   n8n      : all automation workflows
+#   web      : the clinic landing page + live CRM board (http://localhost:8080)
+#
+# Start:  docker compose up -d
+# Stop:   docker compose down        (data is kept in named volumes)
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-smilecare}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-smilecare}
+      POSTGRES_DB: ${POSTGRES_DB:-smilecare}
+      TZ: ${TIMEZONE:-Asia/Karachi}
+      PGTZ: ${TIMEZONE:-Asia/Karachi}
+    ports:
+      - "5433:5432"          # 5433 on your PC so it never clashes with another Postgres
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-smilecare} -d ${POSTGRES_DB:-smilecare}"]
+      interval: 5s
+      retries: 10
+
+  waha:
+    image: devlikeapro/waha:latest
+    restart: unless-stopped
+    ports:
+      - "3000:3000"          # WAHA dashboard + Swagger: http://localhost:3000
+    environment:
+      WAHA_API_KEY: ${WAHA_API_KEY:-smilecare-waha-key}
+      WAHA_DASHBOARD_USERNAME: ${WAHA_DASHBOARD_USERNAME:-admin}
+      WAHA_DASHBOARD_PASSWORD: ${WAHA_DASHBOARD_PASSWORD:-ChangeMe2SomethingLong}
+      WHATSAPP_SWAGGER_USERNAME: ${WAHA_DASHBOARD_USERNAME:-admin}
+      WHATSAPP_SWAGGER_PASSWORD: ${WAHA_DASHBOARD_PASSWORD:-ChangeMe2SomethingLong}
+      WHATSAPP_DEFAULT_ENGINE: ${WAHA_ENGINE:-GOWS}
+      # Every incoming WhatsApp message is pushed to n8n over the Docker network
+      WHATSAPP_HOOK_URL: http://n8n:5678/webhook/waha
+      WHATSAPP_HOOK_EVENTS: message
+      WHATSAPP_RESTART_ALL_SESSIONS: "True"
+      TZ: ${TIMEZONE:-Asia/Karachi}
+    volumes:
+      - waha_sessions:/app/.sessions
+
+  n8n:
+    image: n8nio/n8n:3.4.5      # pinned: the version these workflows were tested on
+    restart: unless-stopped
+    ports:
+      - "5678:5678"
+    environment:
+      GENERIC_TIMEZONE: ${TIMEZONE:-Asia/Karachi}
+      TZ: ${TIMEZONE:-Asia/Karachi}
+      N8N_SECURE_COOKIE: "false"
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"   # workflows read the WAHA_* / GOOGLE_SHEET_ID values below
+      # Public URL (ngrok) so Vapi's cloud can reach the /webhook/vapi endpoint.
+      N8N_WEBHOOK_URL: ${PUBLIC_URL:-http://localhost:5678/}
+      # Values used inside the workflows
+      WAHA_URL: http://waha:3000
+      WAHA_SESSION: default
+      WAHA_API_KEY: ${WAHA_API_KEY:-smilecare-waha-key}
+      GOOGLE_SHEET_ID: ${GOOGLE_SHEET_ID:-}
+      CLINIC_NAME: ${CLINIC_NAME:-SmileCare Dental}
+      SITE_URL: ${SITE_URL:-http://localhost:8080}
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./n8n/workflows:/workflows:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  web:
+    image: nginx:alpine
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    volumes:
+      - ./web:/usr/share/nginx/html:ro
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - n8n
+
+volumes:
+  pgdata:
+  waha_sessions:
+  n8n_data:

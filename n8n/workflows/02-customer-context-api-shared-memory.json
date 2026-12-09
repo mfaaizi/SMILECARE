@@ -1,0 +1,112 @@
+{
+  "id": "SmileCareWf02Ctxt",
+  "name": "02 Customer Context API (shared memory)",
+  "nodes": [
+    {
+      "id": "39ec9dc1-b3f1-4a33-83ac-ce9f253563e5",
+      "name": "Note 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -220
+      ],
+      "parameters": {
+        "content": "## 02 · Shared memory read\nCalled by the website **right before a voice call starts**. Returns everything we know about the caller (form, past calls, WhatsApp chats, bookings), which is injected into the Vapi assistant as `{{context}}`.",
+        "width": 700,
+        "height": 170,
+        "color": 5
+      }
+    },
+    {
+      "id": "33131816-ebe2-4140-9f39-1ec7937b1144",
+      "name": "GET /context",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "context",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "1b0ff62f-0871-4c4b-9ecf-d1b9da92b512"
+    },
+    {
+      "id": "3d912c0f-9f6e-4cbe-8aaf-6d6fa7510814",
+      "name": "Read customer memory",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT get_customer_context($1) AS context;",
+        "options": {
+          "queryReplacement": "={{ [ $json.query.phone || '' ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "smilecarePostgres",
+          "name": "SmileCare Postgres"
+        }
+      }
+    },
+    {
+      "id": "8bdaade9-d166-43e2-bc57-e9c8f9bebcb2",
+      "name": "Return context",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ context: $json.context }) }}",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "GET /context": {
+      "main": [
+        [
+          {
+            "node": "Read customer memory",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read customer memory": {
+      "main": [
+        [
+          {
+            "node": "Return context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "saveDataSuccessExecution": "all"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

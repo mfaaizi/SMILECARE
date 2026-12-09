@@ -1,0 +1,538 @@
+{
+  "id": "SmileCareWf03Vapi",
+  "name": "03 Vapi Voice Agent Server",
+  "nodes": [
+    {
+      "id": "aac23328-adde-4d72-aa9b-21ff99af2e53",
+      "name": "Note 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -300
+      ],
+      "parameters": {
+        "content": "## 03 · Voice agent backend (Vapi → ngrok → n8n)\n**Tool calls**: Vapi asks n8n to run `check_availability`, `book_appointment`, … → the same Postgres functions the WhatsApp bot uses → answer goes back to the voice agent within the call.\n**End of call**: Gemini summarises the transcript → saved to the shared memory → CRM stage updated → WhatsApp follow-up with the summary.",
+        "width": 1560,
+        "height": 210,
+        "color": 5
+      }
+    },
+    {
+      "id": "19be6e6b-aa92-42e5-a531-69666b89230b",
+      "name": "Vapi events",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        100
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "vapi",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "8478ff3a-be55-439a-8eaf-b9e32310a91f"
+    },
+    {
+      "id": "9ad12985-3222-41aa-a373-6335cd6bd609",
+      "name": "Parse Vapi event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        100
+      ],
+      "parameters": {
+        "jsCode": "const m = ($json.body && $json.body.message) || {};\n\n// The website passes the caller's phone in variableValues/metadata. Vapi nests it\n// differently depending on the event, so search for any \"phone\" field.\nfunction findPhone(obj, depth) {\n  if (!obj || typeof obj !== 'object' || depth > 6) return null;\n  for (const [k, v] of Object.entries(obj)) {\n    if (/^phone$/i.test(k) && (typeof v === 'string' || typeof v === 'number')) {\n      const d = String(v).replace(/\\D/g, '');\n      if (d.length >= 8) return d;\n    }\n  }\n  for (const v of Object.values(obj)) {\n    const r = findPhone(v, depth + 1);\n    if (r) return r;\n  }\n  return null;\n}\nconst phone = findPhone(m.call, 0) || findPhone(m.assistant, 0) || findPhone(m, 0) || '';\n\nconst toolCalls = (m.toolCallList || []).map(tc => {\n  let args = tc.function?.arguments ?? tc.arguments ?? {};\n  if (typeof args === 'string') { try { args = JSON.parse(args); } catch (e) { args = {}; } }\n  return { id: tc.id, name: tc.function?.name ?? tc.name, args };\n});\n\nreturn [{ json: {\n  type: m.type || 'unknown',\n  phone,\n  callId: m.call?.id || '',\n  toolCalls,\n  transcript: String(m.artifact?.transcript || m.transcript || '').slice(0, 12000),\n  vapiSummary: m.analysis?.summary || m.summary || '',\n  endedReason: m.endedReason || '',\n  name: (() => { const o = m.call?.assistantOverrides || {}; return o.variableValues?.firstName || String(o.variableValues?.name || o.metadata?.name || '').split(' ')[0]; })(),\n} }];"
+      }
+    },
+    {
+      "id": "5e2ccf9c-9997-4590-8f47-34a710639cc9",
+      "name": "Tool call?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f5e56e4d-7112-4e12-bccc-c2e5e9502ade",
+              "leftValue": "={{ $json.type }}",
+              "rightValue": "tool-calls",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ea3792a8-7829-4c1a-9b19-21ac050e0c99",
+      "name": "End of call?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "669f86be-3976-45d7-b537-4a478f75c8dc",
+              "leftValue": "={{ $json.type }}",
+              "rightValue": "end-of-call-report",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "87e1ef4d-8f9c-4bf5-92af-c6de8e81a46d",
+      "name": "One item per tool call",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        -60
+      ],
+      "parameters": {
+        "jsCode": "const e = $input.first().json;\nreturn e.toolCalls.map(tc => ({ json: { id: tc.id, name: tc.name, args: tc.args, phone: e.phone } }));"
+      }
+    },
+    {
+      "id": "d6ee2e84-b4d1-41a5-a5b5-605d25ba1886",
+      "name": "Run tool (shared SQL logic)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        880,
+        -60
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT $1::text AS tool_call_id, $2::text AS tool_name, run_tool($2, $3, $4::jsonb, 'voice') AS result;",
+        "options": {
+          "queryReplacement": "={{ [ $json.id, $json.name, $json.phone, JSON.stringify($json.args || {}) ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "smilecarePostgres",
+          "name": "SmileCare Postgres"
+        }
+      }
+    },
+    {
+      "id": "af2f034b-eefa-48e8-bf27-2fde88c68a78",
+      "name": "Build Vapi results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        -60
+      ],
+      "parameters": {
+        "jsCode": "return [{ json: { results: $input.all().map(i => ({ toolCallId: i.json.tool_call_id, result: i.json.result })) } }];"
+      }
+    },
+    {
+      "id": "53c8d42d-3617-43b4-93e8-3af7d2170360",
+      "name": "Answer the voice agent",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1320,
+        -60
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "92f9cc14-8ba5-45df-be56-0de5d5fc1087",
+      "name": "Mirror to Sheet (tools)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        -60
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:5678/webhook/crm-sync",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ phone: $('Parse Vapi event').first().json.phone }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "afb9d434-334e-4f3f-b592-37894a749606",
+      "name": "Ack end of call",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        200
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "868961ac-907e-4b54-a8f1-4fa62cbafa26",
+      "name": "Summarise call (Gemini)",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.5,
+      "position": [
+        1100,
+        200
+      ],
+      "parameters": {
+        "promptType": "define",
+        "text": "=Summarise this dental clinic voice call for the CRM in at most 2 short sentences. Mention any appointment booked, moved or cancelled (service, day, time) and anything the patient still needs. Write in third person and call the patient {{ $('Parse Vapi event').first().json.name || 'the patient' }} (that is the correct spelling; the transcript may misspell it). No preamble.\n\nTranscript:\n{{ $('Parse Vapi event').first().json.transcript || 'No conversation took place (' + $('Parse Vapi event').first().json.endedReason + ').' }}"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "6dde33d6-b14e-497b-a9e0-ce428c2c379c",
+      "name": "Gemini (summary)",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        420
+      ],
+      "parameters": {
+        "modelName": "models/gemini-3.5-flash-lite",
+        "options": {
+          "temperature": 0.4
+        }
+      },
+      "credentials": {
+        "googlePalmApi": {
+          "id": "smilecareGemini",
+          "name": "Google Gemini (SmileCare)"
+        }
+      }
+    },
+    {
+      "id": "c3f3494d-b995-42e9-8d62-17446f41b251",
+      "name": "Pick summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        200
+      ],
+      "parameters": {
+        "jsCode": "const e = $('Parse Vapi event').first().json;\nif (!e.phone) return []; // web call without a known caller: nothing to update\nconst s = String($json.text || e.vapiSummary || e.transcript.slice(0, 400) || 'Call ended.').trim();\nreturn [{ json: { phone: e.phone, summary: s } }];"
+      }
+    },
+    {
+      "id": "3c3b1701-cf6b-48d5-8783-01fcd82e4636",
+      "name": "Save call to shared memory",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1540,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM log_call_summary($1, $2);",
+        "options": {
+          "queryReplacement": "={{ [ $json.phone, $json.summary ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "smilecarePostgres",
+          "name": "SmileCare Postgres"
+        }
+      }
+    },
+    {
+      "id": "ffe15c4f-2bdc-4cd9-aa1c-4393b7190f30",
+      "name": "WhatsApp call summary",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1760,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.WAHA_URL }}/api/sendText",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Api-Key",
+              "value": "={{ $env.WAHA_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ session: $env.WAHA_SESSION, chatId: $json.phone + '@c.us', text: 'Hi ' + String($json.name || 'there').split(' ')[0] + ' 👋 Thanks for talking with Aria from ' + $env.CLINIC_NAME + '.\\n\\n📝 *Call summary:* ' + $('Pick summary').item.json.summary + ($json.upcoming ? '\\n\\n📅 *Your appointment:* ' + $json.upcoming : '') + '\\n\\nReply here anytime to reschedule or ask a question. I remember our call 🙂' }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "0531ce01-58db-4931-81b3-428651a401e3",
+      "name": "Mirror to Sheet (call)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:5678/webhook/crm-sync",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ phone: $('Save call to shared memory').item.json.phone }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "4ae3c2f8-f36a-447f-b209-ab9f50b128d5",
+      "name": "Ack other events",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        400
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true }) }}",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Vapi events": {
+      "main": [
+        [
+          {
+            "node": "Parse Vapi event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Vapi event": {
+      "main": [
+        [
+          {
+            "node": "Tool call?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tool call?": {
+      "main": [
+        [
+          {
+            "node": "One item per tool call",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "End of call?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per tool call": {
+      "main": [
+        [
+          {
+            "node": "Run tool (shared SQL logic)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run tool (shared SQL logic)": {
+      "main": [
+        [
+          {
+            "node": "Build Vapi results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Vapi results": {
+      "main": [
+        [
+          {
+            "node": "Answer the voice agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Answer the voice agent": {
+      "main": [
+        [
+          {
+            "node": "Mirror to Sheet (tools)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "End of call?": {
+      "main": [
+        [
+          {
+            "node": "Ack end of call",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ack other events",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ack end of call": {
+      "main": [
+        [
+          {
+            "node": "Summarise call (Gemini)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini (summary)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Summarise call (Gemini)",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Summarise call (Gemini)": {
+      "main": [
+        [
+          {
+            "node": "Pick summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick summary": {
+      "main": [
+        [
+          {
+            "node": "Save call to shared memory",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save call to shared memory": {
+      "main": [
+        [
+          {
+            "node": "WhatsApp call summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "WhatsApp call summary": {
+      "main": [
+        [
+          {
+            "node": "Mirror to Sheet (call)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "saveDataSuccessExecution": "all"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

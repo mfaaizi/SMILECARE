@@ -1,0 +1,4 @@
+.env
+web/config.js
+node_modules/
+*.log

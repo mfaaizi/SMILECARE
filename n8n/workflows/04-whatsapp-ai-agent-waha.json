@@ -1,0 +1,699 @@
+{
+  "id": "SmileCareWf04Wapp",
+  "name": "04 WhatsApp AI Agent (WAHA)",
+  "nodes": [
+    {
+      "id": "f2a21c23-10db-4a75-9b78-4e99c4d3d004",
+      "name": "Note 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -300
+      ],
+      "parameters": {
+        "content": "## 04 · WhatsApp AI receptionist\nWAHA pushes every incoming message here → filter (no groups, no own messages) → resolve phone → **load shared memory** (form + voice calls + bookings) → Gemini agent with **Postgres chat memory** and the **same booking tools as the voice agent** → reply on WhatsApp → log → mirror CRM.",
+        "width": 2100,
+        "height": 190,
+        "color": 5
+      }
+    },
+    {
+      "id": "bbc12e41-9260-4dd2-b917-be146453b381",
+      "name": "WAHA message",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "waha",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "webhookId": "2f92b462-933f-4533-90c1-a6c6f05c3433"
+    },
+    {
+      "id": "206bfc51-760e-4756-90ac-e827d92b5d1d",
+      "name": "Parse WhatsApp message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const b = $json.body || {};\nif (b.event !== 'message') return [];\nconst p = b.payload || {};\nconst chatId = String(p.from || '');\nif (p.fromMe || !chatId || chatId.endsWith('@g.us') || chatId.endsWith('@newsletter') || chatId === 'status@broadcast') return [];\nconst text = String(p.body || '').trim();\nif (!text) return []; // media without caption: ignore for this demo\n\n// Newer WhatsApp accounts may arrive as \"...@lid\" (hidden number). Try the alternate id first.\nconst isLid = chatId.endsWith('@lid');\nconst alt = p._data?.key?.remoteJidAlt || p._data?.Info?.SenderAlt || p._data?.key?.senderPn || '';\nconst digits = s => String(s || '').split('@')[0].split(':')[0].replace(/\\D/g, '');\nconst phone = isLid ? digits(alt) : digits(chatId);\n\nreturn [{ json: {\n  session: b.session || $env.WAHA_SESSION || 'default',\n  chatId,\n  phone,\n  text: text.slice(0, 1000),\n  pushName: p._data?.notifyName || p._data?.pushName || p._data?.Info?.PushName || p.notifyName || '',\n} }];"
+      }
+    },
+    {
+      "id": "48e7842c-dbd1-4301-a835-3829b763cfa4",
+      "name": "Hidden number (@lid)?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c0061caa-0b7b-4e05-9818-6e2f600e4cc2",
+              "leftValue": "={{ $json.phone }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "empty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "e5f7b0d5-4e46-4327-9d30-619481bc0210",
+      "name": "Look up number (WAHA)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        -120
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.WAHA_URL }}/api/{{ $json.session }}/lids/{{ encodeURIComponent($json.chatId) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Api-Key",
+              "value": "={{ $env.WAHA_API_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "dcec6e95-9f6e-4e17-95a2-c9e6399791cf",
+      "name": "Use looked-up number",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        -120
+      ],
+      "parameters": {
+        "jsCode": "const base = $('Parse WhatsApp message').first().json;\nconst digits = s => String(s || '').split('@')[0].split(':')[0].replace(/\\D/g, '');\n// fall back to the lid digits so the customer still gets a stable memory key\nconst phone = digits($json.pn || $json.phoneNumber || $json.phone) || digits(base.chatId);\nreturn [{ json: { ...base, phone } }];"
+      }
+    },
+    {
+      "id": "1fe5186d-136f-4ef3-91bc-eda9ecd367ef",
+      "name": "Message ready",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "5e8f3c2f-e4dd-4f34-b6b7-f4bfbcc92f55",
+      "name": "Mark as seen",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.WAHA_URL }}/api/sendSeen",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Api-Key",
+              "value": "={{ $env.WAHA_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ session: $json.session, chatId: $json.chatId }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "6a8cda00-af28-42f4-a60f-3c97ede115ae",
+      "name": "Show typing…",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.WAHA_URL }}/api/startTyping",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Api-Key",
+              "value": "={{ $env.WAHA_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ session: $('Message ready').first().json.session, chatId: $('Message ready').first().json.chatId }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "49aae083-b678-4d8b-a88d-ed2f2aca4748",
+      "name": "Load shared memory",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1760,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM whatsapp_inbound($1, $2, $3);",
+        "options": {
+          "queryReplacement": "={{ [ $('Message ready').first().json.phone, $('Message ready').first().json.pushName, $('Message ready').first().json.text ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "smilecarePostgres",
+          "name": "SmileCare Postgres"
+        }
+      }
+    },
+    {
+      "id": "d497ec6f-11ab-4fa3-b55e-a2fdd7870d4b",
+      "name": "Aria (WhatsApp agent)",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.7,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $('Message ready').first().json.text }}",
+        "options": {
+          "systemMessage": "=You are Aria, the warm and efficient receptionist of {{ $env.CLINIC_NAME }}, chatting with a patient on WhatsApp.\n\nNow: {{ $now.toFormat('cccc d LLLL yyyy, HH:mm') }} (ISO date {{ $now.toFormat('yyyy-LL-dd') }}).\nClinic hours: Monday to Saturday, 9 AM to 5 PM. Appointments are 30 minutes, on the hour or half hour, last one 4:30 PM. Closed on Sundays.\nServices: teeth cleaning, check-up, whitening, fillings, braces consult, emergency visits. Prices are confirmed by the dentist at the visit.\nWebsite with voice booking: {{ $env.SITE_URL }}\n\nSHARED MEMORY. This is what we know about this patient from the website form, voice calls with you, earlier chats and bookings:\n{{ $json.context }}\n\nRules:\n- WhatsApp style: short, friendly messages, a little emoji, *single asterisks* for bold. No headings, no tables.\n- If the patient refers to the phone/voice call, answer from the shared memory above (for example, what was booked on the call).\n- Always use check_availability before offering times. Use book_appointment, reschedule_appointment and cancel_appointment to change bookings. Dates are YYYY-MM-DD, times are HH:MM (24h).\n- Never claim a booking changed unless the tool result says so. If a tool reports a problem, explain it and offer alternatives (two or three times).\n- Ask before cancelling. Do not give medical diagnoses; for severe pain or swelling, offer the earliest slot."
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "325836b8-4fa1-49d4-8b64-78a414422892",
+      "name": "Gemini Flash",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        1800,
+        260
+      ],
+      "parameters": {
+        "modelName": "models/gemini-3.5-flash-lite",
+        "options": {
+          "temperature": 0.4
+        }
+      },
+      "credentials": {
+        "googlePalmApi": {
+          "id": "smilecareGemini",
+          "name": "Google Gemini (SmileCare)"
+        }
+      }
+    },
+    {
+      "id": "ef3e864c-c157-4b31-a608-119cda7cbaf1",
+      "name": "Chat memory (Postgres)",
+      "type": "@n8n/n8n-nodes-langchain.memoryPostgresChat",
+      "typeVersion": 1.3,
+      "position": [
+        1960,
+        260
+      ],
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ 'whatsapp:' + $('Message ready').first().json.phone }}",
+        "tableName": "n8n_chat_histories",
+        "contextWindowLength": 12
+      },
+      "credentials": {
+        "postgres": {
+          "id": "smilecarePostgres",
+          "name": "SmileCare Postgres"
+        }
+      }
+    },
+    {
+      "id": "2a311bd2-21cd-4ca2-ab01-8f07ae812217",
+      "name": "check_availability",
+      "type": "n8n-nodes-base.postgresTool",
+      "typeVersion": 2.5,
+      "position": [
+        2120,
+        260
+      ],
+      "parameters": {
+        "descriptionType": "manual",
+        "toolDescription": "List the free appointment times on one date.",
+        "operation": "executeQuery",
+        "query": "SELECT check_availability($1) AS result;",
+        "options": {
+          "queryReplacement": "={{ [ $fromAI('date', 'Date to check, in YYYY-MM-DD format', 'string') ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "smilecarePostgres",
+          "name": "SmileCare Postgres"
+        }
+      }
+    },
+    {
+      "id": "6895cf8d-c2e5-4e7d-93bb-9db4b0e05b7f",
+      "name": "book_appointment",
+      "type": "n8n-nodes-base.postgresTool",
+      "typeVersion": 2.5,
+      "position": [
+        2260,
+        260
+      ],
+      "parameters": {
+        "descriptionType": "manual",
+        "toolDescription": "Book an appointment for this WhatsApp patient after they choose a date, time and service.",
+        "operation": "executeQuery",
+        "query": "SELECT book_appointment($1, $2, $3, $4, 'whatsapp') AS result;",
+        "options": {
+          "queryReplacement": "={{ [ $('Message ready').first().json.phone, $fromAI('date', 'Date in YYYY-MM-DD format', 'string'), $fromAI('time', 'Start time, 24h HH:MM', 'string'), $fromAI('service', 'Teeth cleaning, Check-up, Whitening, Fillings, Braces consult or Emergency', 'string') ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "smilecarePostgres",
+          "name": "SmileCare Postgres"
+        }
+      }
+    },
+    {
+      "id": "77b3fa8b-0d82-4a25-9fed-10675a7b3ae1",
+      "name": "reschedule_appointment",
+      "type": "n8n-nodes-base.postgresTool",
+      "typeVersion": 2.5,
+      "position": [
+        2400,
+        260
+      ],
+      "parameters": {
+        "descriptionType": "manual",
+        "toolDescription": "Move this patient's upcoming appointment to a new date and time.",
+        "operation": "executeQuery",
+        "query": "SELECT reschedule_appointment($1, $2, $3, 'whatsapp') AS result;",
+        "options": {
+          "queryReplacement": "={{ [ $('Message ready').first().json.phone, $fromAI('date', 'New date in YYYY-MM-DD format', 'string'), $fromAI('time', 'New start time, 24h HH:MM', 'string') ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "smilecarePostgres",
+          "name": "SmileCare Postgres"
+        }
+      }
+    },
+    {
+      "id": "21cfe871-e308-40dd-bbca-1ba7f50016fe",
+      "name": "cancel_appointment",
+      "type": "n8n-nodes-base.postgresTool",
+      "typeVersion": 2.5,
+      "position": [
+        2540,
+        260
+      ],
+      "parameters": {
+        "descriptionType": "manual",
+        "toolDescription": "Cancel this patient's upcoming appointment. Only after they clearly confirm.",
+        "operation": "executeQuery",
+        "query": "SELECT cancel_appointment($1, 'whatsapp') AS result;",
+        "options": {
+          "queryReplacement": "={{ [ $('Message ready').first().json.phone ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "smilecarePostgres",
+          "name": "SmileCare Postgres"
+        }
+      }
+    },
+    {
+      "id": "bb71af9c-612a-4115-8181-dba2b0d3e9cd",
+      "name": "Format reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2340,
+        0
+      ],
+      "parameters": {
+        "jsCode": "let t = String($json.output || '').trim();\nt = t.replace(/\\*\\*(.+?)\\*\\*/g, '*$1*').replace(/^#+\\s*/gm, '');\nif (!t) t = 'Sorry, I had a little hiccup 🙈 Could you send that again?';\nconst m = $('Message ready').first().json;\nreturn [{ json: { session: m.session, chatId: m.chatId, phone: m.phone, reply: t } }];"
+      }
+    },
+    {
+      "id": "4992f00f-8b11-44f0-8d79-dc344e001d45",
+      "name": "Reply on WhatsApp",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2560,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.WAHA_URL }}/api/sendText",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Api-Key",
+              "value": "={{ $env.WAHA_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ session: $json.session, chatId: $json.chatId, text: $json.reply }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "af5f3410-172a-41c7-9939-b707d1641501",
+      "name": "Log reply to shared memory",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2780,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT log_interaction($1, 'whatsapp', $2);",
+        "options": {
+          "queryReplacement": "={{ [ $('Format reply').first().json.phone, 'Aria: ' + $('Format reply').first().json.reply.slice(0, 300) ] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "smilecarePostgres",
+          "name": "SmileCare Postgres"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "35b97481-475b-420f-ace8-aba54998d177",
+      "name": "Mirror to Google Sheet",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3000,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:5678/webhook/crm-sync",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ phone: $('Format reply').first().json.phone }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "WAHA message": {
+      "main": [
+        [
+          {
+            "node": "Parse WhatsApp message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse WhatsApp message": {
+      "main": [
+        [
+          {
+            "node": "Hidden number (@lid)?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hidden number (@lid)?": {
+      "main": [
+        [
+          {
+            "node": "Look up number (WAHA)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Message ready",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Look up number (WAHA)": {
+      "main": [
+        [
+          {
+            "node": "Use looked-up number",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Use looked-up number": {
+      "main": [
+        [
+          {
+            "node": "Message ready",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Message ready": {
+      "main": [
+        [
+          {
+            "node": "Mark as seen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark as seen": {
+      "main": [
+        [
+          {
+            "node": "Show typing…",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Show typing…": {
+      "main": [
+        [
+          {
+            "node": "Load shared memory",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load shared memory": {
+      "main": [
+        [
+          {
+            "node": "Aria (WhatsApp agent)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini Flash": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Aria (WhatsApp agent)",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chat memory (Postgres)": {
+      "ai_memory": [
+        [
+          {
+            "node": "Aria (WhatsApp agent)",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "check_availability": {
+      "ai_tool": [
+        [
+          {
+            "node": "Aria (WhatsApp agent)",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "book_appointment": {
+      "ai_tool": [
+        [
+          {
+            "node": "Aria (WhatsApp agent)",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "reschedule_appointment": {
+      "ai_tool": [
+        [
+          {
+            "node": "Aria (WhatsApp agent)",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "cancel_appointment": {
+      "ai_tool": [
+        [
+          {
+            "node": "Aria (WhatsApp agent)",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aria (WhatsApp agent)": {
+      "main": [
+        [
+          {
+            "node": "Format reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format reply": {
+      "main": [
+        [
+          {
+            "node": "Reply on WhatsApp",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reply on WhatsApp": {
+      "main": [
+        [
+          {
+            "node": "Log reply to shared memory",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log reply to shared memory": {
+      "main": [
+        [
+          {
+            "node": "Mirror to Google Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "saveDataSuccessExecution": "all"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

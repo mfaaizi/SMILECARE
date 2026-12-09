@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SmileCare Dental: Book by voice or WhatsApp</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="config.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="logo"><div class="logo-mark">✦</div><span id="clinicName">SmileCare Dental</span></div>
+    <nav>
+      <a href="#services">Services</a>
+      <a href="#book">Book</a>
+      <a href="crm.html" target="_blank">Staff CRM</a>
+    </nav>
+  </header>
+
+  <main class="hero">
+    <section>
+      <h1>A brighter smile, <span>booked in 60 seconds.</span></h1>
+      <p class="lead">
+        Leave your details, then talk to <b>Aria</b>, our AI receptionist, right here in your browser.
+        She remembers you on WhatsApp too, so you can confirm, reschedule or ask questions anytime.
+      </p>
+      <div class="badges">
+        <span class="badge">🎙️ Voice booking in the browser</span>
+        <span class="badge">💬 WhatsApp follow-up</span>
+        <span class="badge">🕘 Mon–Sat · 9 AM – 5 PM</span>
+      </div>
+      <div class="services" id="services">
+        <div class="service"><b>Teeth cleaning</b><small>30 min · gentle scale & polish</small></div>
+        <div class="service"><b>Check-up</b><small>Exam + X-ray review</small></div>
+        <div class="service"><b>Whitening</b><small>In-chair, one session</small></div>
+        <div class="service"><b>Fillings</b><small>Tooth-coloured composite</small></div>
+        <div class="service"><b>Braces consult</b><small>Aligners & braces</small></div>
+        <div class="service"><b>Emergency</b><small>Toothache & broken teeth</small></div>
+      </div>
+    </section>
+
+    <section class="card" id="book">
+      <h2>Get started</h2>
+      <p class="sub">Step 1: tell us who you are. We'll message you on WhatsApp.</p>
+
+      <form id="leadForm" autocomplete="on">
+        <label for="name">Full name</label>
+        <input id="name" name="name" required placeholder="Ali Khan" />
+
+        <label for="phone">WhatsApp number</label>
+        <input id="phone" name="phone" required placeholder="+92 300 1234567" inputmode="tel" />
+        <div class="hint">Include the country code. Use the number that has WhatsApp.</div>
+
+        <label for="email">Email (optional)</label>
+        <input id="email" name="email" type="email" placeholder="ali@example.com" />
+
+        <label for="service">What do you need?</label>
+        <select id="service" name="service">
+          <option>Teeth cleaning</option>
+          <option>Check-up</option>
+          <option>Whitening</option>
+          <option>Fillings</option>
+          <option>Braces consult</option>
+          <option>Emergency</option>
+        </select>
+
+        <button class="btn-primary" type="submit" id="submitBtn">Send my details</button>
+        <div class="notice" id="formNotice"></div>
+      </form>
+
+      <div class="divider">Step 2</div>
+
+      <button class="btn-call" id="callBtn" disabled>📞 Talk to Aria, our AI receptionist</button>
+      <div class="call-status"><span class="dot" id="dot"></span><span id="callStatus">Send your details first so Aria knows who you are.</span></div>
+      <div class="transcript" id="transcript"><div class="empty">The live call transcript appears here.</div></div>
+    </section>
+  </main>
+
+  <footer>
+    SmileCare Dental is a demo clinic for an AI automation showcase (n8n + Vapi + WAHA + Postgres).
+    <a href="crm.html" target="_blank">Open the live CRM board →</a>
+  </footer>
+
+  <script type="module">
+    const cfg = window.SMILECARE_CONFIG || {};
+    const $ = (id) => document.getElementById(id);
+    $("clinicName").textContent = cfg.clinicName || "SmileCare Dental";
+
+    // ---------- Lead state (kept in localStorage so a page refresh keeps you "logged in") ----------
+    let lead = JSON.parse(localStorage.getItem("smilecare_lead") || "null");
+    const setLead = (l) => { lead = l; localStorage.setItem("smilecare_lead", JSON.stringify(l)); refreshCallButton(); };
+
+    function notice(text, kind) {
+      const n = $("formNotice");
+      n.textContent = text; n.className = `notice show ${kind}`;
+    }
+
+    function refreshCallButton() {
+      const ready = !!lead && !!cfg.vapiPublicKey && !!cfg.vapiAssistantId;
+      $("callBtn").disabled = !ready;
+      if (!lead) return;
+      $("name").value ||= lead.name || "";
+      $("phone").value ||= lead.phone ? "+" + lead.phone : "";
+      if (!cfg.vapiPublicKey || !cfg.vapiAssistantId) {
+        setStatus("Voice is not configured yet: add your Vapi keys to web/config.js.");
+      } else if (!inCall) {
+        setStatus(`Ready, ${lead.name?.split(" ")[0] || "there"}. Press the button and allow the microphone.`);
+      }
+    }
+
+    $("leadForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const body = Object.fromEntries(new FormData(e.target).entries());
+      $("submitBtn").disabled = true; $("submitBtn").textContent = "Sending…";
+      try {
+        const res = await fetch(`${cfg.apiBase}/lead`, {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) throw new Error(data.error || `Server returned ${res.status}`);
+        setLead({ name: data.name || body.name, phone: data.phone });
+        notice(`Thanks ${body.name.split(" ")[0]}! Check WhatsApp, we just messaged you. Now try step 2 👇`, "ok");
+      } catch (err) {
+        notice(`Could not save your details: ${err.message}. Is the n8n "01 Lead Intake" workflow active?`, "err");
+      } finally {
+        $("submitBtn").disabled = false; $("submitBtn").textContent = "Send my details";
+      }
+    });
+
+    // ---------- Voice call (Vapi Web SDK) ----------
+    let vapi = null, inCall = false, partialEl = null;
+
+    async function loadVapi() {
+      if (vapi) return vapi;
+      let Vapi;
+      try { ({ default: Vapi } = await import("https://esm.sh/@vapi-ai/web@2")); }
+      catch { ({ default: Vapi } = await import("https://cdn.jsdelivr.net/npm/@vapi-ai/web@2/+esm")); }
+      vapi = new Vapi(cfg.vapiPublicKey);
+
+      vapi.on("call-start", () => { inCall = true; setLive(true); setStatus("Connected: speak naturally."); });
+      vapi.on("call-end", () => { inCall = false; setLive(false); setStatus("Call ended. Check WhatsApp for your summary ✅"); });
+      vapi.on("speech-start", () => setStatus("Aria is speaking…"));
+      vapi.on("speech-end", () => setStatus("Listening…"));
+      vapi.on("error", (e) => { console.error(e); setStatus("Call error: " + (e?.error?.message || e?.message || "see console")); setLive(false); inCall = false; });
+      vapi.on("message", (m) => {
+        if (m.type === "transcript") addTranscript(m.role, m.transcript, m.transcriptType === "partial");
+        if (m.type === "tool-calls") {
+          for (const tc of m.toolCallList || []) addLine("tool", "⚙️ " + prettyTool(tc.function?.name) + " (n8n)…");
+        }
+      });
+      return vapi;
+    }
+
+    const prettyTool = (n) => ({
+      check_availability: "Checking the diary",
+      book_appointment: "Booking your appointment",
+      reschedule_appointment: "Rescheduling",
+      cancel_appointment: "Cancelling",
+      get_customer_context: "Reading your history",
+    }[n] || n);
+
+    $("callBtn").addEventListener("click", async () => {
+      if (inCall) { vapi.stop(); return; }
+      $("callBtn").disabled = true;
+      setStatus("Loading your history…");
+      try {
+        // Shared memory: pull everything we know about this customer (form, past calls, WhatsApp chats)
+        let context = "New customer. No history yet.";
+        try {
+          const r = await fetch(`${cfg.apiBase}/context?phone=${encodeURIComponent(lead.phone)}`);
+          if (r.ok) context = (await r.json()).context || context;
+        } catch {}
+        await loadVapi();
+        clearTranscript();
+        setStatus("Connecting…");
+        const now = new Date();
+        await vapi.start(cfg.vapiAssistantId, {
+          variableValues: {
+            name: lead.name || "there",
+            firstName: (lead.name || "there").split(" ")[0],
+            phone: lead.phone,
+            context,
+            today: now.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" }),
+            todayIso: now.toLocaleDateString("en-CA"),
+          },
+          metadata: { phone: lead.phone, name: lead.name, source: "website" },
+        });
+      } catch (err) {
+        console.error(err);
+        setStatus("Could not start the call: " + err.message);
+      } finally {
+        $("callBtn").disabled = false;
+      }
+    });
+
+    function setLive(live) {
+      $("dot").classList.toggle("live", live);
+      $("callBtn").classList.toggle("live", live);
+      $("callBtn").textContent = live ? "⏹ End call" : "📞 Talk to Aria, our AI receptionist";
+    }
+    function setStatus(t) { $("callStatus").textContent = t; }
+    function clearTranscript() { $("transcript").innerHTML = ""; partialEl = null; }
+    function addLine(role, text) {
+      const t = $("transcript"); t.querySelector(".empty")?.remove();
+      const el = document.createElement("div"); el.className = `msg ${role}`; el.textContent = text;
+      t.appendChild(el); t.scrollTop = t.scrollHeight; return el;
+    }
+    function addTranscript(role, text, partial) {
+      if (partial) {
+        if (!partialEl || partialEl.dataset.role !== role) { partialEl = addLine(role, text); partialEl.dataset.role = role; }
+        partialEl.textContent = text; partialEl.classList.add("partial");
+        return;
+      }
+      if (partialEl && partialEl.dataset.role === role) { partialEl.textContent = text; partialEl.classList.remove("partial"); partialEl = null; }
+      else addLine(role, text);
+    }
+
+    refreshCallButton();
+  </script>
+</body>
+</html>

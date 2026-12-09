@@ -1,0 +1,110 @@
+{
+  "id": "SmileCareWf06Brd",
+  "name": "06 CRM Board API",
+  "nodes": [
+    {
+      "id": "c4b751e9-b8ad-46c7-af29-19025ea1d77e",
+      "name": "Note 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -200
+      ],
+      "parameters": {
+        "content": "## 06 · Live CRM board API\nFeeds `crm.html` (polled every 3 s): all contacts with stage + next appointment, and the latest 25 entries of the shared-memory timeline.",
+        "width": 700,
+        "height": 150,
+        "color": 5
+      }
+    },
+    {
+      "id": "52727850-0b39-43c9-bb24-49f8d47e683a",
+      "name": "GET /crm-list",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "crm-list",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "77588044-3b26-4737-bef4-a7f916f94b38"
+    },
+    {
+      "id": "9191d2d4-9a59-4bd2-b0cd-1cb50cb628a9",
+      "name": "Read board",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT json_build_object(\n  'contacts', (SELECT coalesce(json_agg(b ORDER BY b.updated_at DESC), '[]'::json) FROM crm_board b),\n  'activity', (SELECT coalesce(json_agg(x), '[]'::json) FROM (\n      SELECT i.channel, i.summary, i.phone, c.name, to_char(i.created_at, 'DD Mon HH24:MI:SS') AS \"at\"\n      FROM interactions i LEFT JOIN contacts c ON c.phone = i.phone\n      ORDER BY i.created_at DESC LIMIT 25) x)\n) AS data;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "smilecarePostgres",
+          "name": "SmileCare Postgres"
+        }
+      }
+    },
+    {
+      "id": "a728de88-8252-4ad2-934c-7c343227cce8",
+      "name": "Return board",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.data) }}",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "GET /crm-list": {
+      "main": [
+        [
+          {
+            "node": "Read board",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read board": {
+      "main": [
+        [
+          {
+            "node": "Return board",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "saveDataSuccessExecution": "all"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}
